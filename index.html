@@ -547,7 +547,7 @@ let U=null; // current user data
 const enc=new TextEncoder();
 async function hashPw(pw,salt){const k=await crypto.subtle.importKey("raw",enc.encode(pw),"PBKDF2",false,["deriveBits"]);const b=await crypto.subtle.deriveBits({name:"PBKDF2",salt:enc.encode(salt),iterations:150000,hash:"SHA-256"},k,256);return Array.from(new Uint8Array(b)).map(x=>x.toString(16).padStart(2,"0")).join("")}
 const users=()=>J("bac_users",{});
-function saveU(){if(U){W("bac_data_"+U.id,U)}}
+function saveU(){if(U){U.updated=Date.now();W("bac_data_"+U.id,U);try{if(typeof cloudPush=="function")cloudPush()}catch(e){}}}
 let authMode="login";
 function authUI(){document.querySelectorAll("#authseg button").forEach(b=>b.classList.toggle("on",b.dataset.m==authMode));$("authgo").textContent=authMode=="login"?"دخول":"إنشاء حساب";$("err").textContent=""}
 const UNH="اسم المستخدم بدون مسافات، 3 حروف على الأقل. مسموح حروف وأرقام و _ و - و .";
@@ -888,13 +888,19 @@ function resend(){if(cool>0||!au||!au.currentUser)return;M.sendEmailVerification
 function fin(u){
  if(u&&u.emailVerified&&!u.displayName){pendingUser=u;mode="name";draw();msg("الحساب ده ملوش اسم. من فضلك اكتب اسمك",false);return}
  if(!u.emailVerified){vmail=u.email;mode="verify";draw();msg("لازم تأكد الإيميل الأول. ضغط الرابط اللي بعتناه؟",false);startCool();return}
- var id="f"+u.uid,d=J("bac_data_"+id,null);
- if(!d){var mg=null;try{mg=JSON.parse(localStorage.getItem("jd_mig_"+u.uid)||"null")}catch(e){}
-  var old=mg&&J("bac_data_"+mg.id,null);
-  if(old){d=JSON.parse(JSON.stringify(old));d.id=id}
-  else d={id:id,dayoff:null,exam:"2027-05-15",start:null,done:{},moves:{},rev:{},focus:{},adhkar:{},azdone:{},created:iso(todayD())};
-  d.name=u.displayName||u.email.split("@")[0];d.email=u.email;W("bac_data_"+id,d);try{localStorage.removeItem("jd_mig_"+u.uid)}catch(e){}}
- U=d;localStorage.setItem("bac_session",id);if(U.year)enter();else showProfile()
+ var id="f"+u.uid;
+ return cloudPull(id).then(function(cloud){
+  var d=J("bac_data_"+id,null);
+  if(cloud&&cloud.id==id&&(!d||(cloud.updated||0)>=(d.updated||0))){d=cloud;W("bac_data_"+id,d)}
+  if(!d){var mg=null;try{mg=JSON.parse(localStorage.getItem("jd_mig_"+u.uid)||"null")}catch(e){}
+   var old=mg&&J("bac_data_"+mg.id,null);
+   if(old){d=JSON.parse(JSON.stringify(old));d.id=id}
+   else d={id:id,dayoff:null,exam:"2027-05-15",start:null,done:{},moves:{},rev:{},focus:{},adhkar:{},azdone:{},created:iso(todayD())};
+   d.name=u.displayName||u.email.split("@")[0];d.email=u.email;W("bac_data_"+id,d);try{localStorage.removeItem("jd_mig_"+u.uid)}catch(e){}
+   cloudPushNow(d)}
+  else if(!cloud){cloudPushNow(d)}
+  U=d;localStorage.setItem("bac_session",id);if(U.year)enter();else showProfile()
+ })
 }
 function init(){var abx=$$("authbox");if(!abx||$$("ax"))return;
  var d=document.createElement("div");d.id="ax";var anchor=$$("authseg");abx.insertBefore(d,anchor);hideOld();document.querySelectorAll("#authbox p.note").forEach(function(p){if(p.textContent.indexOf("حساب محلي")>-1)p.textContent="سجّل بإيميلك وارجع لحسابك في أي وقت. تقدمك في المذاكرة بيتحفظ على جهازك."});draw()}
@@ -905,6 +911,25 @@ if(document.readyState!="loading")boot();else document.addEventListener("DOMCont
 })();
 
 </script><script>
+/* جدولك: مزامنة بيانات الحساب مع Firestore — الإجابات والتقدم يفتحوا من أي متصفح أو جهاز */
+(function(){
+var FBV="https://www.gstatic.com/firebasejs/11.0.2/";
+var CFG={apiKey:"AIzaSyBMfYl8gNpkfiqJPuXOeAvrc4w6T5jAslU",authDomain:"jadwalak-rooms.firebaseapp.com",projectId:"jadwalak-rooms"};
+var F=null,sdb=null,sOff=false,pT=0;
+function sload(){if(F&&sdb)return Promise.resolve(true);if(sOff)return Promise.resolve(false);
+ return Promise.all([import(FBV+"firebase-app.js"),import(FBV+"firebase-firestore.js")]).then(function(m){
+  var app=m[0].getApps().length?m[0].getApp():m[0].initializeApp(CFG);
+  F=m[1];try{sdb=F.initializeFirestore(app,{experimentalAutoDetectLongPolling:true})}catch(e){sdb=F.getFirestore(app)}
+  return true}).catch(function(){sOff=true;return false})}
+function ref(id){return F.doc(sdb,"profiles",id)}
+window.cloudPull=function(id){return sload().then(function(ok){if(!ok)return null;
+ return F.getDoc(ref(id)).then(function(s){return s.exists()?s.data():null}).catch(function(){return null})})};
+window.cloudPushNow=function(d){if(sOff||!d||!d.id||String(d.id).charAt(0)!="f")return;
+ var snap=null;try{snap=JSON.parse(JSON.stringify(d))}catch(e){return}
+ sload().then(function(ok){if(!ok)return;
+  return F.setDoc(ref(snap.id),snap).catch(function(e){if(e&&/permission/.test(e.code||""))sOff=true})}).catch(function(){})};
+window.cloudPush=function(){try{if(!U||!U.id)return}catch(e){return}clearTimeout(pT);pT=setTimeout(function(){cloudPushNow(U)},1200)};
+})();
 /* جدولك: غرف المذاكرة + لعبة مين الدخيل (Firebase Spark, تحميل كسول) */
 (function(){
 var FBV="https://www.gstatic.com/firebasejs/11.0.2/";
@@ -923,7 +948,7 @@ function load(){
   var app=m[0].getApps().length?m[0].getApp():m[0].initializeApp(CFG),au=m[1].getAuth(app);
   return (au.authStateReady?au.authStateReady():Promise.resolve()).then(function(){
    var u=au.currentUser;if(!u||u.isAnonymous||!u.emailVerified){var e=new Error("login");e.code="need-login";throw e}
-   return u.getIdToken(true).then(function(){uid=u.uid;F=m[2];db=F.initializeFirestore(app,{experimentalAutoDetectLongPolling:true})})});
+   return u.getIdToken(true).then(function(){uid=u.uid;F=m[2];try{db=F.initializeFirestore(app,{experimentalAutoDetectLongPolling:true})}catch(e){db=F.getFirestore(app)}})});
  });
 }
 function D(){return F.doc.apply(null,[db].concat([].slice.call(arguments)))}
